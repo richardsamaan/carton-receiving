@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="icon" href="icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <div id="app"></div>
@@ -29,7 +29,10 @@
         <div class="cam-title" id="camTitle">Scan</div>
         <div class="cam-sub" id="camSub"></div>
       </div>
-      <button class="cam-flash" id="camTorch" type="button" title="Flash">&#128294; Flash</button>
+      <div class="cam-tools">
+        <button class="cam-flash" id="camSwitch" type="button" title="Switch camera">&#128260;</button>
+        <button class="cam-flash" id="camTorch" type="button" title="Flash">&#128294; Flash</button>
+      </div>
     </div>
     <div id="reader"></div>
     <div class="cam-last" id="camLast">&nbsp;</div>
@@ -45,6 +48,6 @@
   <script src="exceljs.min.js" defer></script>
   <script src="api.js?v=8"></script>
   <script src="excel.js?v=7"></script>
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

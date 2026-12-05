@@ -91,6 +91,37 @@
   const alertBox = (title, msg, cls = "err-box") => modal(`<h2>${esc(title)}</h2><div class="${cls}">${esc(msg)}</div>`, [{ label: "OK", cls: "btn-black", value: true }]);
 
   // ================================================================ camera scanner
+  const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const CAM_KEY = "ccr_cam_id";
+  async function listBackCams() {
+    try {
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+      if (!cams.length || !cams.some((c) => c.label)) return [];           // labels hidden until permission
+      const back = cams.filter((c) => /back|rear|environment/i.test(c.label));
+      return back.length ? back : cams.filter((c) => !/front|user|face/i.test(c.label));
+    } catch (e) { return []; }
+  }
+  async function probeCam(id) {
+    let st;
+    try {
+      st = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id } } });
+      const t = st.getVideoTracks()[0], c = t.getCapabilities ? t.getCapabilities() : {};
+      return { torch: !!c.torch };
+    } catch (e) { return null; }
+    finally { if (st) st.getTracks().forEach((t) => t.stop()); }
+  }
+  // main back camera = the back camera that has the flash (Android)
+  async function pickMainCamera(currentId) {
+    const cams = await listBackCams();
+    if (cams.length < 2) return null;
+    for (const c of cams) {
+      if (c.deviceId === currentId) continue;
+      const p = await probeCam(c.deviceId);
+      if (p && p.torch) { try { localStorage.setItem(CAM_KEY, c.deviceId); } catch (e) {} return c.deviceId; }
+    }
+    return null;
+  }
+
   const Scanner = {
     inst: null, onCode: null, last: { code: "", t: 0 }, anyT: 0, torch: false,
     async open({ title, sub, onCode, showCount, countLabel, itemsOnly }) {
@@ -119,17 +150,20 @@
           });
           this.kind = kind;
         }
-        await this.inst.start(
-          { facingMode: "environment" },
-          {
-            fps: 12,
-            // narrow aiming box: only the barcode in the middle is read
-            qrbox: (w, h) => ({ width: Math.max(120, Math.floor(w * 0.86)), height: Math.max(60, Math.floor(Math.min(h * 0.22, w * 0.3))) }),
-            disableFlip: true
-          },
-          (text) => this.hit(text),
-          () => {}
-        );
+        await this.startCam();
+        // Android: if this lens has no flash (often the ultra-wide lens, which also
+        // can't focus close), look for the main back camera once and switch to it.
+        if (!IS_IOS && !this.autoPicked && !localStorage.getItem(CAM_KEY + "_manual") && !this.trackHasTorch()) {
+          this.autoPicked = true;
+          const cur = this.currentId;
+          const others = (await listBackCams()).filter((c) => c.deviceId !== cur);
+          if (others.length) {
+            // stop first: many phones can't run two cameras at the same time
+            await this.safeStop();
+            const id = await pickMainCamera(cur);
+            await this.startCam(id || cur || undefined);
+          }
+        }
         this.setupTorch();
       } catch (e) {
         this.close();
@@ -178,6 +212,74 @@
     setCount(n) { $("#camCount").textContent = n; },
     // Flash: the button is always shown. Some phones (iPhone) wrongly report that
     // they have no flash, so we just try to switch it on and report if it fails.
+    camConfig() {
+      return {
+        fps: 12,
+        // narrow aiming box: only the barcode in the middle is read
+        qrbox: (w, h) => ({ width: Math.max(120, Math.floor(w * 0.86)), height: Math.max(60, Math.floor(Math.min(h * 0.22, w * 0.3))) }),
+        disableFlip: true
+      };
+    },
+    // start the camera: a chosen lens (deviceId) or the saved one, else "back camera"
+    async startCam(id) {
+      id = id || (!IS_IOS && localStorage.getItem(CAM_KEY)) || null;
+      const cfg = this.camConfig();
+      let ok = false;
+      if (id) {
+        try {
+          await this.inst.start({ deviceId: { exact: id } }, cfg, (t) => this.hit(t), () => {});
+          ok = true; this.currentId = id;
+        } catch (e) { localStorage.removeItem(CAM_KEY); }
+      }
+      if (!ok) {
+        await this.inst.start({ facingMode: "environment" }, cfg, (t) => this.hit(t), () => {});
+        const tr = this.getTrack(); this.currentId = tr && tr.getSettings ? tr.getSettings().deviceId : null;
+      }
+      this.startedAt = Date.now();
+      this.tuneTrack();
+    },
+    // continuous autofocus + higher resolution where the phone supports it
+    tuneTrack() {
+      try {
+        const t = this.getTrack(); if (!t || !t.getCapabilities) return;
+        const c = t.getCapabilities(), adv = {};
+        if (c.focusMode && c.focusMode.includes("continuous")) adv.focusMode = "continuous";
+        if (Object.keys(adv).length) t.applyConstraints({ advanced: [adv] }).catch(() => {});
+      } catch (e) {}
+    },
+    // stop the camera before restarting it with another lens (retry: the scanner
+    // library can fail if stopped right after starting)
+    async safeStop() {
+      // the scanner library crashes if stopped before its first frame: wait ~1s after start
+      const wait = 1200 - (Date.now() - (this.startedAt || 0));
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      for (let i = 0; i < 4; i++) {
+        try { if (this.scanning()) await this.inst.stop(); return; }
+        catch (e) { await new Promise((r) => setTimeout(r, 300)); }
+      }
+      try { this.inst.clear(); } catch (e) {}
+    },
+    // is the scanner library running? (2 = scanning, 3 = paused)
+    scanning() {
+      if (!this.inst) return false;
+      try { const st = this.inst.getState(); return st === 2 || st === 3; } catch (e) { return !!this.inst.isScanning; }
+    },
+    trackHasTorch() {
+      try { const t = this.getTrack(); return !!(t && t.getCapabilities && t.getCapabilities().torch); } catch (e) { return false; }
+    },
+    // 🔄 button: go to the next back camera and remember it on this phone
+    async switchCam() {
+      const cams = await listBackCams();
+      if (cams.length < 2) { toast("Only one back camera found on this phone."); return; }
+      const i = cams.findIndex((c) => c.deviceId === this.currentId);
+      const next = cams[(i + 1) % cams.length];
+      await this.safeStop();
+      try { await this.startCam(next.deviceId); localStorage.setItem(CAM_KEY, next.deviceId); localStorage.setItem(CAM_KEY + "_manual", "1"); }
+      catch (e) { await this.startCam(); }
+      this.torch = false; $("#camTorch").classList.remove("on");
+      const n = cams.findIndex((c) => c.deviceId === this.currentId) + 1;
+      toast(`Camera ${n} of ${cams.length}` + (this.trackHasTorch() ? " (has flash)" : ""), null, null, 2500);
+    },
     getTrack() {
       const v = $("#reader video");
       return v && v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
@@ -206,11 +308,12 @@
     },
     async close() {
       $("#camera").classList.add("hidden");
-      try { if (this.inst && this.inst.isScanning) await this.inst.stop(); } catch (e) {}
+      await this.safeStop();
       if (this.onClose) { const f = this.onClose; this.onClose = null; f(); }
     }
   };
   $("#camDone").onclick = () => Scanner.close();
+  $("#camSwitch").onclick = () => Scanner.switchCam();
   (function bindHold() {
     const b = $("#camHold");
     b.addEventListener("pointerdown", (e) => { try { b.setPointerCapture(e.pointerId); } catch (x) {} Scanner.pressStart(e); });
