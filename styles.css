@@ -189,3 +189,7 @@ button,input,select{font:inherit}
 .note-input{width:100%; min-height:90px; resize:vertical; font-size:16px; margin-top:6px}
 
 .dup.nf{background:var(--red-soft); color:#b42318}
+
+/* flash button on camera */
+.cam-flash{background:#222; color:#fff; border:2px solid #555; border-radius:22px; padding:9px 16px; font-size:16px; font-weight:700; cursor:pointer}
+.cam-flash.on{background:#e0a100; border-color:#ffd24a; color:#000}

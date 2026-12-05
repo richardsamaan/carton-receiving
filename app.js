@@ -100,7 +100,7 @@
       $(".cam-count").style.visibility = showCount ? "visible" : "hidden";
       $("#camCountLabel").textContent = countLabel || "pcs in carton";
       $("#camera").classList.remove("hidden");
-      $("#camTorch").classList.add("hidden");
+      $("#camTorch").classList.remove("on");
       try {
         if (!window.Html5Qrcode) throw new Error("Scanner library not loaded");
         const F = window.Html5QrcodeSupportedFormats;
@@ -176,16 +176,33 @@
       el.textContent = (kind === "ok" ? "✓ " : "⚠ ") + code + (note ? "  " + note : "");
     },
     setCount(n) { $("#camCount").textContent = n; },
+    // Flash: the button is always shown. Some phones (iPhone) wrongly report that
+    // they have no flash, so we just try to switch it on and report if it fails.
+    getTrack() {
+      const v = $("#reader video");
+      return v && v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
+    },
     setupTorch() {
-      try {
-        const v = $("#reader video");
-        const track = v && v.srcObject && v.srcObject.getVideoTracks()[0];
-        const caps = track && track.getCapabilities ? track.getCapabilities() : {};
-        if (caps.torch) {
-          const b = $("#camTorch"); b.classList.remove("hidden"); this.torch = false;
-          b.onclick = () => { this.torch = !this.torch; track.applyConstraints({ advanced: [{ torch: this.torch }] }).catch(() => {}); b.style.background = this.torch ? "#e0a100" : "#222"; };
+      const b = $("#camTorch");
+      this.torch = false;
+      b.classList.remove("hidden", "on");
+      b.onclick = async () => {
+        const track = this.getTrack();
+        const want = !this.torch;
+        try {
+          if (!track || !track.applyConstraints) throw new Error("no track");
+          await track.applyConstraints({ advanced: [{ torch: want }] });
+          // Android tells us if it really worked; iPhone may not, so trust the call there
+          const st = track.getSettings ? track.getSettings() : {};
+          const caps = track.getCapabilities ? track.getCapabilities() : {};
+          if (want && caps.torch === undefined && st.torch === undefined && !/iPhone|iPad|iPod/i.test(navigator.userAgent)) throw new Error("not supported");
+          this.torch = want;
+          b.classList.toggle("on", want);
+        } catch (e) {
+          this.torch = false; b.classList.remove("on");
+          toast("This phone doesn't allow the flash in web apps - add more light or move closer.", null, null, 4500);
         }
-      } catch (e) {}
+      };
     },
     async close() {
       $("#camera").classList.add("hidden");
@@ -459,6 +476,7 @@
       deliveryRef: info ? info.delivery_ref : null, notInFile,
       boxQty: info && info.box_qty != null ? Number(info.box_qty) : null,
       cartonItems: info && Array.isArray(info.carton_items) ? info.carton_items.map((x) => String(x).toUpperCase()) : null, okExtra: [],
+      itemsScope: info ? info.items_scope || "file" : null,
       noFiles: !!info && !info.recent_files, known: [...knownCartons]
     };
     saveDraft(); updateReceive();
@@ -526,8 +544,10 @@
         signal("err"); itemBusy = true;
         const ok = await modal(`
           <h2>&#9888; Item not in delivery file</h2>
-          <div class="err-box">Barcode <b class="mono">${esc(code)}</b> (item code <b class="mono">${esc(ic)}</b>) is not in the delivery file for carton <b class="mono">${esc(draft.carton)}</b>.</div>
-          <p>It may be a wrong scan, or an item that was not expected in this carton. Check the tag, then scan again - or add it if the item is really in this carton.</p>`,
+          <div class="err-box">Barcode <b class="mono">${esc(code)}</b> (item code <b class="mono">${esc(ic)}</b>) is not in ${draft.itemsScope === "recent"
+            ? "any delivery file from the last 3 weeks"
+            : `delivery file <b>${esc(draft.deliveryRef || "")}</b>`}.</div>
+          <p>It may be a wrong scan, or an item that was not expected in this shipment. Check the tag, then scan again - or add it if the item is really in the carton.</p>`,
           [{ label: "Add anyway", value: true }, { label: "Scan again", cls: "btn-black", value: false }]);
         itemBusy = false;
         if (!ok) {
