@@ -187,3 +187,5 @@ button,input,select{font:inherit}
 /* carton note */
 .note-box{margin-top:8px; background:#f5f5f3; border-left:3px solid #000; border-radius:6px; padding:7px 10px; font-size:14px; word-break:break-word}
 .note-input{width:100%; min-height:90px; resize:vertical; font-size:16px; margin-top:6px}
+
+.dup.nf{background:var(--red-soft); color:#b42318}

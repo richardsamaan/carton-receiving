@@ -114,7 +114,8 @@
       const ids = new Set(recent.map((d) => d.id));
       const known = [...new Set(db.lines.filter((l) => ids.has(l.delivery_id)).map((l) => up(l.carton_no)))];
       const boxQty = hit ? db.lines.filter((l) => l.delivery_id === hit.id && up(l.carton_no) === up(p_carton)).reduce((a, l) => a + (Number(l.qty) || 1), 0) : null;
-      return { previous: prev, delivery_ref: hit ? hit.ref : null, box_qty: boxQty, recent_files: recent.length, examples, known_cartons: known };
+      const cartonItems = hit ? [...new Set(db.lines.filter((l) => l.delivery_id === hit.id && up(l.carton_no) === up(p_carton)).map((l) => up(l.barcode)))] : null;
+      return { previous: prev, delivery_ref: hit ? hit.ref : null, box_qty: boxQty, carton_items: cartonItems, recent_files: recent.length, examples, known_cartons: known };
     },
     staff_submit_carton({ p_token, p_carton, p_started_at, p_lines, p_replace, p_note }) {
       const db = load(); const u = auth(db, p_token);

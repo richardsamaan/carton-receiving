@@ -112,7 +112,9 @@
           this.inst = new Html5Qrcode("reader", {
             verbose: false,
             useBarCodeDetectorIfSupported: true,
-            formatsToSupport: itemsOnly ? [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E]
+            // BOSS item tags are EAN-13 only. UPC-A / UPC-E are left out on purpose:
+            // a glare-damaged EAN-13 can be misread as a "valid" UPC code.
+            formatsToSupport: itemsOnly ? [F.EAN_13]
               : [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX]
           });
           this.kind = kind;
@@ -144,6 +146,9 @@
     hit(raw) {
       const code = String(raw || "").trim();
       if (!code || !this.armed) return;
+      // double-read check: accept only when the same code is read twice in a row
+      if (code !== this.pending) { this.pending = code; return; }
+      this.pending = null;
       this.armed = false; this.got = true;
       $("#camHold").classList.remove("on"); $("#camHold").classList.add("done");
       $("#reader").classList.remove("reading");
@@ -152,7 +157,7 @@
     pressStart(e) {
       if (e) e.preventDefault();
       unlockAudio();
-      this.armed = true; this.got = false;
+      this.armed = true; this.got = false; this.pending = null;
       $("#camHold").classList.add("on"); $("#camHold").classList.remove("done");
       $("#reader").classList.add("reading");
       this.showMsg("Reading… keep the barcode inside the box", "");
@@ -330,11 +335,11 @@
     `);
 
     $("#itemScan").onclick = openItemCamera;
-    $("#itemForm").onsubmit = (e) => {
+    $("#itemForm").onsubmit = async (e) => {
       e.preventDefault();
       const v = $("#itemInput").value.trim();
       if (!v) return;
-      if (addItem(v, true)) $("#itemInput").value = "";
+      if (await addItem(v, true)) $("#itemInput").value = "";
       $("#itemInput").focus();
     };
     $("#submitBtn").onclick = submitCarton;
@@ -403,7 +408,7 @@
       <div class="item ${s.id === newId ? "new" : ""}" data-id="${s.id}">
         <div class="item-no">${i + 1}</div>
         <div class="item-main">
-          <div class="item-code">${esc(s.barcode)}${counts[s.barcode] > 1 ? `<span class="dup">x${counts[s.barcode]}</span>` : ""}</div>
+          <div class="item-code">${esc(s.barcode)}${counts[s.barcode] > 1 ? `<span class="dup">x${counts[s.barcode]}</span>` : ""}${s.notInFile ? `<span class="dup nf">not in file</span>` : ""}</div>
           <div class="item-meta">${fmtTime(s.t)}${s.manual ? " &middot; typed" : ""}</div>
         </div>
         <button class="del" title="Delete" aria-label="Delete">&#128465;</button>
@@ -453,6 +458,7 @@
       carton: code, startedAt: new Date().toISOString(), replace, scans: [],
       deliveryRef: info ? info.delivery_ref : null, notInFile,
       boxQty: info && info.box_qty != null ? Number(info.box_qty) : null,
+      cartonItems: info && Array.isArray(info.carton_items) ? info.carton_items.map((x) => String(x).toUpperCase()) : null, okExtra: [],
       noFiles: !!info && !info.recent_files, known: [...knownCartons]
     };
     saveDraft(); updateReceive();
@@ -495,19 +501,47 @@
     return code;
   }
 
-  function addItem(code, manual) {
+  // item code used to compare with the delivery file: 13-digit barcode -> first 12 digits
+  const itemCodeOf = (c) => { c = String(c || "").trim().toUpperCase(); return /^\d{13}$/.test(c) ? c.slice(0, 12) : c; };
+  let itemBusy = false;
+
+  async function addItem(code, manual) {
     const raw = String(code || "").trim();
     code = cleanItem(raw);
     const fromLong = code !== raw;
-    if (!code || !draft.carton) return false;
+    if (!code || !draft.carton || itemBusy) return false;
     if (code.toUpperCase() === draft.carton.toUpperCase() || knownCartons.has(code.toUpperCase())) {
       signal("warn");
       if (!$("#camera").classList.contains("hidden")) Scanner.showLast(code, "warn", "(carton number - not added)");
       else toast("That is a carton number, not an item. Not added.");
       return false;
     }
+    // not in the delivery file for this carton? -> warn, staff chooses
+    let notInFile = false;
+    const ic = itemCodeOf(code);
+    const list = draft.cartonItems || [];
+    if (list.length && !list.includes(ic)) {
+      if ((draft.okExtra || []).includes(ic)) notInFile = true;
+      else {
+        signal("err"); itemBusy = true;
+        const ok = await modal(`
+          <h2>&#9888; Item not in delivery file</h2>
+          <div class="err-box">Barcode <b class="mono">${esc(code)}</b> (item code <b class="mono">${esc(ic)}</b>) is not in the delivery file for carton <b class="mono">${esc(draft.carton)}</b>.</div>
+          <p>It may be a wrong scan, or an item that was not expected in this carton. Check the tag, then scan again - or add it if the item is really in this carton.</p>`,
+          [{ label: "Add anyway", value: true }, { label: "Scan again", cls: "btn-black", value: false }]);
+        itemBusy = false;
+        if (!ok) {
+          if (!$("#camera").classList.contains("hidden")) Scanner.showMsg("Not added - aim and scan again", "warn");
+          else toast("Not added - scan again");
+          return false;
+        }
+        draft.okExtra = (draft.okExtra || []).concat(ic);
+        notInFile = true;
+      }
+    }
     const s = { id: newId(), barcode: code, t: new Date().toISOString() };
     if (manual) s.manual = true;
+    if (notInFile) s.notInFile = true;
     draft.scans.push(s); saveDraft();
     signal("ok");
     updateReceive(); renderItems(s.id);
@@ -1073,7 +1107,8 @@
   }
 
   // exposed for automated tests only
-  window.__ccr = { addItem: (c) => addItem(c, false), setCarton, press: (c) => { Scanner.armed = true; Scanner.got = false; Scanner.hit(c); },
+  window.__ccr = { addItem: (c) => addItem(c, false), setCarton, press: (c) => { Scanner.armed = true; Scanner.got = false; Scanner.pending = null; Scanner.hit(c); Scanner.hit(c); },
+                   pressOnce: (c) => { Scanner.armed = true; Scanner.got = false; Scanner.pending = null; Scanner.hit(c); },
                    hit: (c) => Scanner.hit(c), addBox: (c) => addBox(c, false) };
 
   start();
