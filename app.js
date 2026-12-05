@@ -127,7 +127,7 @@
     async open({ title, sub, onCode, showCount, countLabel, itemsOnly }) {
       this.onCode = onCode; this.armed = false; this.got = false;
       $("#camTitle").textContent = title; $("#camSub").textContent = sub || "";
-      $("#camLast").textContent = " "; $("#camLast").className = "cam-last";
+      this.showMsg("Hold about 20 cm away, aim, then HOLD the SCAN button", "");
       $(".cam-count").style.visibility = showCount ? "visible" : "hidden";
       $("#camCountLabel").textContent = countLabel || "pcs in carton";
       $("#camera").classList.remove("hidden");
@@ -225,14 +225,21 @@
       id = id || (!IS_IOS && localStorage.getItem(CAM_KEY)) || null;
       const cfg = this.camConfig();
       let ok = false;
+      // ask for HD so barcodes stay readable when the phone is held further away
+      const hd = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+      const tryStart = async (sel) => {
+        try { await this.inst.start(sel, Object.assign({}, cfg, { videoConstraints: Object.assign({}, sel, hd) }), (t) => this.hit(t), () => {}); }
+        catch (e) {
+          if (this.scanning()) throw e;
+          await this.inst.start(sel, cfg, (t) => this.hit(t), () => {});   // phone refused HD: normal quality
+        }
+      };
       if (id) {
-        try {
-          await this.inst.start({ deviceId: { exact: id } }, cfg, (t) => this.hit(t), () => {});
-          ok = true; this.currentId = id;
-        } catch (e) { localStorage.removeItem(CAM_KEY); }
+        try { await tryStart({ deviceId: { exact: id } }); ok = true; this.currentId = id; }
+        catch (e) { localStorage.removeItem(CAM_KEY); }
       }
       if (!ok) {
-        await this.inst.start({ facingMode: "environment" }, cfg, (t) => this.hit(t), () => {});
+        await tryStart({ facingMode: "environment" });
         const tr = this.getTrack(); this.currentId = tr && tr.getSettings ? tr.getSettings().deviceId : null;
       }
       this.startedAt = Date.now();
@@ -246,6 +253,29 @@
         if (c.focusMode && c.focusMode.includes("continuous")) adv.focusMode = "continuous";
         if (Object.keys(adv).length) t.applyConstraints({ advanced: [adv] }).catch(() => {});
       } catch (e) {}
+      this.setupZoom();
+    },
+    // zoom buttons (1x / 2x / 3x): hold the phone ~20 cm away, where it can focus, and zoom in
+    setupZoom() {
+      const box = $("#camZoom"); box.innerHTML = ""; box.classList.add("hidden");
+      let caps = {};
+      try { const t = this.getTrack(); caps = t && t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+      const z = caps.zoom;
+      if (!z || !(z.max > (z.min || 1))) return;
+      const levels = [1, 2, 3].filter((v) => v >= (z.min || 1) && v <= z.max);
+      if (levels.length < 2) return;
+      const saved = Number(localStorage.getItem("ccr_zoom")) || 2;
+      const start = levels.includes(saved) ? saved : levels[1];
+      box.innerHTML = levels.map((v) => `<button type="button" data-z="${v}">${v}&times;</button>`).join("");
+      box.classList.remove("hidden");
+      const apply = (v) => {
+        const t = this.getTrack(); if (!t) return;
+        t.applyConstraints({ advanced: [{ zoom: v }] }).catch(() => {});
+        box.querySelectorAll("button").forEach((b) => b.classList.toggle("on", Number(b.dataset.z) === v));
+        try { localStorage.setItem("ccr_zoom", String(v)); } catch (e) {}
+      };
+      box.querySelectorAll("button").forEach((b) => (b.onclick = () => apply(Number(b.dataset.z))));
+      apply(start);
     },
     // stop the camera before restarting it with another lens (retry: the scanner
     // library can fail if stopped right after starting)

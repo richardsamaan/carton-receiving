@@ -195,3 +195,10 @@ button,input,select{font:inherit}
 .cam-flash.on{background:#e0a100; border-color:#ffd24a; color:#000}
 
 .cam-tools{display:flex; gap:8px; flex-shrink:0}
+
+/* zoom buttons over the camera picture */
+.cam-view{flex:1; position:relative; display:flex; min-height:0}
+.cam-view #reader{flex:1}
+.cam-zoom{position:absolute; left:50%; bottom:14px; transform:translateX(-50%); display:flex; gap:10px; background:rgba(0,0,0,.45); padding:6px; border-radius:30px; z-index:3}
+.cam-zoom button{width:52px; height:52px; border-radius:50%; border:2px solid rgba(255,255,255,.6); background:rgba(0,0,0,.35); color:#fff; font-weight:800; font-size:16px}
+.cam-zoom button.on{background:#ffcf4a; color:#000; border-color:#ffcf4a}
